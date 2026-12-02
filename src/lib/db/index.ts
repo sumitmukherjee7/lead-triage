@@ -1,4 +1,4 @@
-import { neon } from "@neondatabase/serverless";
+import { neon, types as pgTypes } from "@neondatabase/serverless";
 import { SCHEMA_STATEMENTS } from "./schema";
 
 export type Row = Record<string, unknown>;
@@ -63,16 +63,34 @@ async function migrate(db: Db) {
   ]);
 }
 
-function createNeonDb(url: string): Db {
+const INT8_OID = 20;
+const parseInt8 = (value: string) => {
+  const n = Number(value);
+  return Number.isSafeInteger(n) ? n : value;
+};
+
+/**
+ * node-postgres type parsing returns int8 (COUNT(*), BIGSERIAL ids) as strings,
+ * while PGlite returns numbers, so the same query would give different rows in
+ * production and in tests. Parse safe int8 values as numbers on Neon too.
+ * The driver only honours `types` per query, not as a `neon()` option.
+ */
+export const NEON_TYPES = {
+  getTypeParser: (oid: number, format?: "text" | "binary") =>
+    oid === INT8_OID ? parseInt8 : pgTypes.getTypeParser(oid, format),
+};
+
+export function createNeonDb(url: string): Db {
   const sql = neon(url);
+  const opts = { types: NEON_TYPES };
   return {
     kind: "neon",
     async query<T>(text: string, params: unknown[] = []) {
-      return (await sql.query(text, params)) as T[];
+      return (await sql.query(text, params, opts)) as T[];
     },
     async transaction(statements: Statement[]) {
       const results = await sql.transaction(
-        statements.map((s) => sql.query(s.text, s.params ?? [])),
+        statements.map((s) => sql.query(s.text, s.params ?? [], opts)),
       );
       return results as Row[][];
     },

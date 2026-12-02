@@ -1,5 +1,6 @@
+import { neonConfig } from "@neondatabase/serverless";
 import { describe, expect, it } from "vitest";
-import { createPgliteDb, setDbForTests, getDb } from "@/lib/db";
+import { createNeonDb, createPgliteDb, setDbForTests, getDb } from "@/lib/db";
 
 describe("database layer (PGlite)", () => {
   it("migrates idempotently and enforces the dedupe unique key", async () => {
@@ -34,5 +35,41 @@ describe("database layer (PGlite)", () => {
       ]),
     ).rejects.toThrow();
     expect(await db.query("SELECT key FROM app_settings WHERE key = 't1'")).toEqual([]);
+  });
+});
+
+describe("database layer (Neon HTTP driver)", () => {
+  it("returns the same JS types as PGlite (int8 as numbers, timestamptz as Date, jsonb parsed)", async () => {
+    // A canned Neon HTTP response; the real driver parses it with our type config.
+    const fields = [
+      { name: "n", dataTypeID: 20 }, // int8, e.g. COUNT(*) or a BIGSERIAL id
+      { name: "huge", dataTypeID: 20 }, // beyond 2^53: kept as a string, never rounded
+      { name: "at", dataTypeID: 1184 }, // timestamptz
+      { name: "value", dataTypeID: 3802 }, // jsonb
+      { name: "epoch", dataTypeID: 1700 }, // numeric stays a string in both drivers
+    ];
+    const result = { command: "SELECT", rowCount: 1, rowAsArray: true, fields, rows: [["7", "9007199254740993", "2026-12-02 10:00:00+00", '{"a":[1,2]}', "1.5"]] };
+    const requests: unknown[] = [];
+    const previous = neonConfig.fetchFunction;
+    neonConfig.fetchFunction = async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const payload = Array.isArray(body.queries) ? { results: body.queries.map(() => result) } : result;
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const db = createNeonDb("postgresql://user:pw@ep-test-123456.us-east-2.aws.neon.tech/neondb?sslmode=require");
+      const expected = { n: 7, huge: "9007199254740993", at: new Date("2026-12-02T10:00:00Z"), value: { a: [1, 2] }, epoch: "1.5" };
+      expect(await db.query("SELECT $1::int8 AS n", [7])).toEqual([expected]);
+      expect(await db.transaction([{ text: "SELECT 1" }, { text: "SELECT 2" }])).toEqual([[expected], [expected]]);
+      expect(requests).toHaveLength(2);
+    } finally {
+      neonConfig.fetchFunction = previous;
+    }
+
+    // And PGlite, for the same expressions:
+    const pg = await createPgliteDb();
+    const [row] = await pg.query("SELECT count(*) AS n, '{\"a\":[1,2]}'::jsonb AS value, 1.5::numeric AS epoch FROM (VALUES (1),(2),(3),(4),(5),(6),(7)) v(x)");
+    expect(row).toEqual({ n: 7, value: { a: [1, 2] }, epoch: "1.5" });
   });
 });
