@@ -66,7 +66,7 @@ async function resolveMxDoh(domain: string, timeoutMs: number): Promise<MxRecord
 
 function definitive(code: string): string | null {
   if (code === "ENOTFOUND") return "domain does not exist (NXDOMAIN)";
-  if (code === "ENODATA") return "domain has no MX records, so it cannot receive email";
+  if (code === "ENODATA") return "domain has no MX records";
   return null;
 }
 
@@ -91,7 +91,7 @@ export async function checkMx(domain: string, timeoutMs = 4_000): Promise<MxChec
       mx: sorted.map((r) => `${r.priority} ${r.exchange || "."}`),
       null_mx: isNull,
       lookup_failed: false,
-      error: isNull ? "domain publishes a null MX record (RFC 7505): it accepts no email" : null,
+      error: isNull ? "domain publishes a null MX record (RFC 7505)" : null,
       via,
     });
   };

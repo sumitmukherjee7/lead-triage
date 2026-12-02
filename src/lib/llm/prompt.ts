@@ -8,9 +8,9 @@ export const LLM_INPUT_TAIL = 2000;
 export const SYSTEM_PROMPT = `You are a lead-intake extraction engine for a B2B services company that builds custom AI agents, automations and software for other businesses.
 Read ONE inbound message and reply with ONLY a JSON object with exactly these keys:
 {
-  "contact_name": string|null,        // the sender's name as written
+  "contact_name": string|null,        // the sender's name as written in the text or signature (not guessed from an email address)
   "email": string|null,               // the sender's email exactly as written ("name at domain dot com" may be rewritten as name@domain.com)
-  "company_name": string|null,        // the sender's organisation as written
+  "company_name": string|null,        // the proper name of the sender's organisation as written; null for descriptions like "a 3PL" or "our clinic"
   "company_domain": string|null,      // a website/domain explicitly written in the message (e.g. "acme.com" from "https://www.acme.com/about"); otherwise the domain of the sender's email unless it is a free provider (gmail, yahoo, outlook, hotmail, icloud, proton, etc.); otherwise null
   "intent": "SALES"|"PARTNERSHIP"|"SUPPORT"|"SPAM"|"UNKNOWN",
   "urgency": "HIGH"|"MEDIUM"|"LOW",

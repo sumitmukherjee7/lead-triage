@@ -39,7 +39,6 @@ const typeName = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "arra
  * except tab/newline, and repairs lone UTF-16 surrogates.
  */
 export function sanitizeText(input: string): string {
-  // eslint-disable-next-line no-control-regex
   return input.toWellFormed().replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
 }
 
