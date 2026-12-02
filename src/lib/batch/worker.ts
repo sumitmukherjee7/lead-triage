@@ -2,18 +2,29 @@ import "server-only";
 import { getDb, json, type Db } from "@/lib/db";
 import { newId } from "@/lib/leads";
 import type { ExtractOptions } from "@/lib/llm/extract";
-import { ingestLead } from "@/lib/pipeline";
+import { DeferredLeadError, ingestLead } from "@/lib/pipeline";
 import type { BatchRow, BatchRowStatus, BatchSummary, LeadStatus } from "@/lib/types";
 import { deliverLeadWebhook } from "@/lib/webhook";
 import type { ParsedCsvRow } from "./csv";
 
 /** Rows processed in parallel by one batch worker. LLM calls are further throttled by the global token bucket. */
 export const BATCH_CONCURRENCY = 3;
-/** Stop claiming new rows after this long so in-flight rows finish inside Vercel's 300 s limit. */
-const WORKER_BUDGET_MS = 200_000;
+/** Stop claiming new rows after this long so in-flight rows (≤ ~90 s each) finish inside Vercel's 300 s limit. */
+const WORKER_BUDGET_MS = 180_000;
 const WORKER_LEASE_SECONDS = 45;
 const ROW_LEASE_SECONDS = 120;
 const MAX_ROW_ATTEMPTS = 3;
+/** A row may be postponed this many times while every LLM provider is rate-limited; after that it is processed with fallbacks. */
+const MAX_RATE_LIMIT_DEFERRALS = 4;
+const RATE_LIMIT_BACKOFF_MS = 8_000;
+/**
+ * Batch rows are not interactive, so they wait longer for rate-limiter
+ * tokens than a single API call does (10 s / 45 s); that keeps a 200-row
+ * upload on the LLM instead of degrading rows to fallback extraction.
+ */
+const BATCH_LLM_OPTIONS: ExtractOptions = { budgetMs: 75_000, tokenWaitMs: 30_000 };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function createBatch(db: Db, filename: string | null, rows: ParsedCsvRow[], warnings: string[]): Promise<string> {
   const id = newId("batch");
@@ -45,6 +56,7 @@ interface ClaimedRow {
   raw_text: string;
   external_id: string | null;
   attempts: number;
+  deferrals: number;
 }
 
 async function claimRow(db: Db, batchId: string): Promise<ClaimedRow | null> {
@@ -57,7 +69,7 @@ async function claimRow(db: Db, batchId: string): Promise<ClaimedRow | null> {
              ORDER BY row_number
              LIMIT 1
              FOR UPDATE SKIP LOCKED)
-      RETURNING row_number, source, raw_text, external_id, attempts`,
+      RETURNING row_number, source, raw_text, external_id, attempts, deferrals`,
     [batchId, ROW_LEASE_SECONDS],
   );
   return rows[0] ?? null;
@@ -71,12 +83,23 @@ async function finishRow(db: Db, batchId: string, rowNumber: number, status: Bat
   );
 }
 
+/** Puts a row back in the queue without counting the claim as an attempt. */
+async function deferRow(db: Db, batchId: string, rowNumber: number, reason: string) {
+  await db.query(
+    `UPDATE batch_rows SET status = 'queued', attempts = GREATEST(attempts - 1, 0), deferrals = deferrals + 1, error = $3, lease_until = NULL, updated_at = now()
+      WHERE batch_id = $1 AND row_number = $2`,
+    [batchId, rowNumber, reason],
+  );
+}
+
 export interface WorkerOptions {
   budgetMs?: number;
   concurrency?: number;
   llm?: ExtractOptions;
   baseUrl?: string;
   deliverWebhooks?: boolean;
+  /** Pause after a rate-limit deferral (tests use 0). */
+  backoffMs?: number;
 }
 
 /**
@@ -107,7 +130,7 @@ export async function runBatch(batchId: string, opts: WorkerOptions = {}): Promi
       try {
         const outcome = await ingestLead(
           { source: row.source as never, raw_text: row.raw_text, channel: "csv", external_id: row.external_id, batch_id: batchId },
-          { llm: opts.llm, baseUrl: opts.baseUrl },
+          { llm: { ...BATCH_LLM_OPTIONS, ...opts.llm }, baseUrl: opts.baseUrl, deferOnRateLimit: row.deferrals < MAX_RATE_LIMIT_DEFERRALS },
         );
         if (outcome.kind === "created") {
           await finishRow(db, batchId, row.row_number, "done", { lead_id: outcome.response.lead_id, lead_status: outcome.response.status });
@@ -124,6 +147,12 @@ export async function runBatch(batchId: string, opts: WorkerOptions = {}): Promi
           await finishRow(db, batchId, row.row_number, "duplicate", { lead_id: outcome.leadId, error: "Identical lead is being processed by another request" });
         }
       } catch (err) {
+        if (err instanceof DeferredLeadError) {
+          // Back-pressure: requeue the row (not counted as a failed attempt) and back off before claiming more work.
+          await deferRow(db, batchId, row.row_number, `Waiting for LLM capacity (postponed ${row.deferrals + 1}×): ${err.message.slice(0, 200)}`).catch(() => {});
+          await sleep(opts.backoffMs ?? RATE_LIMIT_BACKOFF_MS);
+          continue;
+        }
         const message = (err as Error).message?.slice(0, 300) ?? String(err);
         const final = row.attempts >= MAX_ROW_ATTEMPTS;
         await finishRow(db, batchId, row.row_number, final ? "failed" : "queued", {

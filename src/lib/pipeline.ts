@@ -2,7 +2,7 @@ import "server-only";
 import { getDb, type Db } from "@/lib/db";
 import { contentHash } from "@/lib/ingest/dedupe";
 import { enrichLead } from "@/lib/enrich";
-import { extractLead, type ExtractionOutcome, type ExtractOptions } from "@/lib/llm/extract";
+import { extractLead, failedOnlyOnRateLimits, type ExtractionOutcome, type ExtractOptions } from "@/lib/llm/extract";
 import { finalizeExtraction } from "@/lib/llm/grounding";
 import { detectPromptInjection, hasMeaningfulText, heuristicExtraction, spamMarkers } from "@/lib/llm/heuristics";
 import { claimStaleProcessing, getLead, getLeadByHash, insertProcessingLead, newId, recordDuplicate, saveLeadResult, toIngestResponse } from "@/lib/leads";
@@ -29,6 +29,20 @@ export interface IngestOptions {
   llm?: ExtractOptions;
   /** How long a duplicate request waits for the original to finish processing. */
   duplicateWaitMs?: number;
+  /**
+   * Batch only: when every LLM provider is rate-limited, abort with
+   * DeferredLeadError (and remove the half-made lead) instead of saving
+   * fallback fields, so the worker can requeue the row and retry it later.
+   */
+  deferOnRateLimit?: boolean;
+}
+
+/** Thrown when processing was postponed because all LLM providers are rate-limited. */
+export class DeferredLeadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DeferredLeadError";
+  }
 }
 
 /** A lead still PROCESSING after this long is assumed abandoned (its function was killed). */
@@ -58,7 +72,14 @@ export async function ingestLead(req: IngestRequest, opts: IngestOptions = {}): 
   });
 
   if (inserted) {
-    const response = await runPipeline(db, id, req, hash, opts);
+    let response: IngestResponse;
+    try {
+      response = await runPipeline(db, id, req, hash, opts);
+    } catch (err) {
+      // Postponed: drop the PROCESSING row so the retry starts clean and nobody sees a phantom lead.
+      if (err instanceof DeferredLeadError) await db.query(`DELETE FROM leads WHERE id = $1 AND status = 'PROCESSING'`, [id]).catch(() => {});
+      throw err;
+    }
     return { kind: "created", response, webhookPending: response.status === "AUTO_QUALIFIED" };
   }
 
@@ -69,7 +90,7 @@ export async function ingestLead(req: IngestRequest, opts: IngestOptions = {}): 
   if (existing.status === "PROCESSING") {
     if (await claimStaleProcessing(db, existing.id, STALE_PROCESSING_SECONDS)) {
       await recordEvent(db, existing.id, "recovery", "warn", `Lead was stuck in PROCESSING for over ${STALE_PROCESSING_SECONDS}s; re-running the pipeline (triggered by a duplicate submission via ${req.channel}).`);
-      const response = await runPipeline(db, existing.id, req, hash, opts);
+      const response = await runPipeline(db, existing.id, req, hash, { ...opts, deferOnRateLimit: false });
       return { kind: "created", response, webhookPending: response.status === "AUTO_QUALIFIED" };
     }
     const waitUntil = Date.now() + (opts.duplicateWaitMs ?? 30_000);
@@ -147,6 +168,9 @@ async function runPipeline(db: Db, id: string, req: IngestRequest, hash: string,
     } else {
       extraction = await extractLead(req.raw_text, req.source, { db, ...opts.llm });
       const attemptsText = extraction.attempts.map((a) => `${a.model} → ${a.outcome}${a.status ? ` (${a.status})` : ""}`).join(", ");
+      if (opts.deferOnRateLimit && failedOnlyOnRateLimits(extraction)) {
+        throw new DeferredLeadError(`all LLM providers are rate-limited (${attemptsText})`);
+      }
       if (extraction.ok) {
         trace.info("extraction", `Extracted with ${extraction.model} after ${extraction.attempts.length} attempt(s)`, {
           attempts: extraction.attempts,
@@ -231,6 +255,7 @@ async function runPipeline(db: Db, id: string, req: IngestRequest, hash: string,
     const row = await getLead(db, id);
     return toIngestResponse(row!, false, opts.baseUrl);
   } catch (err) {
+    if (err instanceof DeferredLeadError) throw err;
     // Unexpected failure (e.g. database hiccup): keep the lead visible for a human.
     const message = (err as Error).message?.slice(0, 300) ?? String(err);
     trace.error("pipeline", `Unexpected pipeline error: ${message}`);

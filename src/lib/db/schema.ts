@@ -69,10 +69,12 @@ export const SCHEMA_STATEMENTS: string[] = [
     lead_id     TEXT,
     lead_status TEXT,
     attempts    INT NOT NULL DEFAULT 0,
+    deferrals   INT NOT NULL DEFAULT 0,
     lease_until TIMESTAMPTZ,
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (batch_id, row_number)
   )`,
+  `ALTER TABLE batch_rows ADD COLUMN IF NOT EXISTS deferrals INT NOT NULL DEFAULT 0`,
   `CREATE INDEX IF NOT EXISTS batch_rows_status_idx ON batch_rows (batch_id, status)`,
 
   `CREATE TABLE IF NOT EXISTS webhook_deliveries (

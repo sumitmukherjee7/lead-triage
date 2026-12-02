@@ -65,6 +65,44 @@ describe("batch worker", () => {
   });
 });
 
+describe("batch back-pressure", () => {
+  const okContent = JSON.stringify({
+    contact_name: "Mia", email: null, company_name: null, company_domain: null,
+    intent: "SALES", urgency: "LOW", budget: null, summary: "wants a quote", confidence_score: 0.6, has_business_request: true,
+  });
+  const rateLimited = () => new Response(JSON.stringify({ error: { message: "rate limit" } }), { status: 429, headers: { "retry-after": "60" } });
+  const ok = () => new Response(JSON.stringify({ choices: [{ message: { content: okContent } }] }), { status: 200 });
+
+  async function runOneRow(text: string, script: (() => Response)[]) {
+    const fetchImpl = (async () => (script.shift() ?? rateLimited)()) as typeof fetch;
+    const db = await getDb();
+    const parsed = parseLeadCsv(`source,raw_text
+email,"${text}"`);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const id = await createBatch(db, "bp.csv", parsed.rows, []);
+    // db: null bypasses the token bucket so the test does not wait for refills.
+    await runBatch(id, { llm: { chain, fetchImpl, sleep: async () => {}, db: null }, deliverWebhooks: false, backoffMs: 0 });
+    const [row] = await db.query<{ status: string; attempts: number; deferrals: number; lead_status: string | null }>(
+      `SELECT status, attempts, deferrals, lead_status FROM batch_rows WHERE batch_id = $1`,
+      [id],
+    );
+    return row;
+  }
+
+  it("requeues a row while every provider is rate-limited instead of saving fallback fields", async () => {
+    const row = await runOneRow("Need a quote for a voice agent, about 40 calls a day", [rateLimited, ok]);
+    expect(row).toMatchObject({ status: "done", deferrals: 1, attempts: 1, lead_status: "NEEDS_REVIEW" });
+    const db = await getDb();
+    const leads = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM leads WHERE raw_text LIKE 'Need a quote for a voice agent%'`);
+    expect(leads[0].n).toBe(1); // the postponed attempt left no phantom lead behind
+  });
+
+  it("stops postponing after the deferral cap and processes the row with fallbacks", async () => {
+    const row = await runOneRow("Looking for a WhatsApp ordering bot for 3 bakeries", []);
+    expect(row).toMatchObject({ status: "done", deferrals: 4, lead_status: "NEEDS_REVIEW" });
+  });
+});
+
 describe("outbound webhook formatting", () => {
   const lead = {
     id: "lead_x", status: "AUTO_QUALIFIED", source: "email", channel: "webhook", external_id: null, created_at: new Date(),
