@@ -1,5 +1,5 @@
 import "server-only";
-import type { ChainEntry } from "./providers";
+import { requestExtras, type ChainEntry } from "./providers";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -36,6 +36,8 @@ export interface CallOptions {
   timeoutMs: number;
   maxTokens?: number;
   jsonMode?: boolean;
+  /** Plain request: no JSON mode and no provider extras (used after a 400 about an unsupported field). */
+  compat?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -86,9 +88,13 @@ export async function chatCompletion(
     model: entry.model,
     messages,
     temperature: 0,
-    max_tokens: opts.maxTokens ?? 600,
+    // Reasoning models spend part of this on (hidden) reasoning before the JSON.
+    max_tokens: opts.maxTokens ?? 1200,
   };
-  if (opts.jsonMode !== false) body.response_format = { type: "json_object" };
+  if (!opts.compat) {
+    if (opts.jsonMode !== false) body.response_format = { type: "json_object" };
+    Object.assign(body, requestExtras(entry));
+  }
 
   let res: Response;
   try {

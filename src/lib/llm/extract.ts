@@ -35,6 +35,8 @@ export interface ExtractOptions {
   chain?: ChainEntry[];
   /** Overall time budget across all providers/retries. */
   budgetMs?: number;
+  /** Longest wait for a rate-limiter token per provider before failing over (default 10 s). */
+  tokenWaitMs?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -42,6 +44,12 @@ export interface ExtractOptions {
 const PER_CALL_TIMEOUT_MS = 20_000;
 const MAX_RETRY_AFTER_WAIT_S = 8;
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const UNSUPPORTED_FIELD_RE = /response_format|json_object|json mode|reasoning_effort|reasoning/i;
+
+/** True when every provider failed only because of rate limits (ours or theirs), i.e. retrying later should work. */
+export function failedOnlyOnRateLimits(outcome: ExtractionOutcome): boolean {
+  return !outcome.ok && outcome.attempts.length > 0 && outcome.attempts.every((a) => a.outcome === "rate_limit_budget" || a.outcome === "rate_limited");
+}
 
 /**
  * Runs the extraction through the provider chain. For each provider:
@@ -72,6 +80,7 @@ export async function extractLead(rawText: string, source: Source, opts: Extract
     let correctiveUsed = false;
     let rateRetryUsed = false;
     let transientRetryUsed = false;
+    let compat = false;
 
     while (true) {
       const remaining = deadline - Date.now();
@@ -79,7 +88,7 @@ export async function extractLead(rawText: string, source: Source, opts: Extract
         lastError = `time budget of ${budgetMs} ms exhausted`;
         break;
       }
-      const token = await acquireLlmToken(opts.db ?? null, entry.name, entry.provider.rpm, Math.min(10_000, remaining - 2_500));
+      const token = await acquireLlmToken(opts.db ?? null, entry.name, entry.provider.rpm, Math.min(opts.tokenWaitMs ?? 10_000, remaining - 2_500));
       if (!token.acquired) {
         attempts.push({ model: entry.name, outcome: "rate_limit_budget", latency_ms: token.waitedMs, detail: "local rate limiter: no token within budget" });
         lastError = `${entry.name}: local rate limit budget exhausted`;
@@ -88,6 +97,7 @@ export async function extractLead(rawText: string, source: Source, opts: Extract
 
       const res = await chatCompletion(entry, messages, {
         timeoutMs: Math.min(PER_CALL_TIMEOUT_MS, deadline - Date.now() - 500),
+        compat,
         fetchImpl: opts.fetchImpl,
       });
 
@@ -120,6 +130,11 @@ export async function extractLead(rawText: string, source: Source, opts: Extract
       attempts.push({ model: entry.name, outcome: res.kind, latency_ms: res.latencyMs, status: res.status, detail: res.message });
       lastError = `${entry.name}: ${res.kind}${res.status ? ` (HTTP ${res.status})` : ""} — ${res.message}`;
 
+      // A 400 about an optional field (JSON mode, reasoning_effort): retry once as a plain request.
+      if (res.kind === "bad_request" && !compat && UNSUPPORTED_FIELD_RE.test(res.message)) {
+        compat = true;
+        continue;
+      }
       if (res.kind === "rate_limited" && !rateRetryUsed) {
         const wait = res.retryAfterSec ?? 2;
         if (wait <= MAX_RETRY_AFTER_WAIT_S && Date.now() + wait * 1000 < deadline - 3_000) {

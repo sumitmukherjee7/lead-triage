@@ -14,13 +14,16 @@ export interface ProviderSpec {
   rpm: number;
 }
 
+// Model IDs verified against each provider in Dec 2026: Groq retired its Llama 3.x
+// models in Aug 2026, Google returns 404 for gemini-2.5-flash-lite on new keys, and
+// OpenRouter's free catalogue no longer lists Llama 3.3. Override with LLM_CHAIN.
 export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
   groq: {
     id: "groq",
     label: "Groq",
     baseUrl: "https://api.groq.com/openai/v1",
     keyEnv: "GROQ_API_KEY",
-    defaultModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    defaultModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
     rpm: 25, // free tier: 30 RPM per model
   },
   cerebras: {
@@ -28,28 +31,43 @@ export const PROVIDERS: Record<ProviderId, ProviderSpec> = {
     label: "Cerebras",
     baseUrl: "https://api.cerebras.ai/v1",
     keyEnv: "CEREBRAS_API_KEY",
-    defaultModels: ["llama-3.3-70b"],
-    rpm: 25, // free tier: 30 RPM
+    defaultModels: ["gpt-oss-120b"],
+    rpm: 4, // trial keys: 5 RPM
   },
   gemini: {
     id: "gemini",
     label: "Gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     keyEnv: "GEMINI_API_KEY",
-    defaultModels: ["gemini-2.5-flash-lite"],
-    rpm: 8, // free tier: ~10-15 RPM depending on model
+    // Pinned model first; the "-latest" alias keeps working when a pinned version is retired.
+    defaultModels: ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+    rpm: 10, // free tier: ~15 RPM for flash-lite models
   },
   openrouter: {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",
     keyEnv: "OPENROUTER_API_KEY",
-    defaultModels: ["meta-llama/llama-3.3-70b-instruct:free"],
-    rpm: 12, // free models: 20 RPM, low daily cap — last resort
+    defaultModels: ["google/gemma-4-31b-it:free"],
+    rpm: 12, // free models: 20 RPM and a small daily cap, so it is the last resort
   },
 };
 
-const DEFAULT_ORDER: ProviderId[] = ["groq", "cerebras", "gemini", "openrouter"];
+/**
+ * Optional, provider-specific request fields. Reasoning models get a low
+ * reasoning effort: extraction does not need long deliberation, and it keeps
+ * latency and token usage (which counts against free-tier TPM) down. If a
+ * provider rejects one of these fields, the client retries without them.
+ */
+export function requestExtras(entry: Pick<ChainEntry, "provider" | "model">): Record<string, unknown> {
+  if ((entry.provider.id === "groq" || entry.provider.id === "cerebras") && /gpt-oss/.test(entry.model)) {
+    return { reasoning_effort: "low" };
+  }
+  return {};
+}
+
+// Gemini ahead of Cerebras: Cerebras keys are time-limited trials with a 5 RPM cap.
+const DEFAULT_ORDER: ProviderId[] = ["groq", "gemini", "cerebras", "openrouter"];
 
 export interface ChainEntry {
   provider: ProviderSpec;
@@ -61,7 +79,7 @@ export interface ChainEntry {
 
 /**
  * Builds the ordered failover chain. `LLM_CHAIN` (e.g.
- * "groq:llama-3.3-70b-versatile,cerebras:llama-3.3-70b,gemini:gemini-2.5-flash-lite")
+ * "groq:openai/gpt-oss-120b,gemini:gemini-3.5-flash-lite,cerebras:gpt-oss-120b")
  * overrides the default; entries whose API key is missing are dropped.
  * Default order: each keyed provider's primary model first (so a provider-wide
  * outage fails over quickly), then their secondary models.

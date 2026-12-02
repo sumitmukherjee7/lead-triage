@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { parseLlmOutput } from "@/lib/llm/parse";
 import { finalizeExtraction, normalizeDomain } from "@/lib/llm/grounding";
 import { deobfuscate, detectPromptInjection, findBudget, findDomains, findEmails, hasMeaningfulText, heuristicExtraction } from "@/lib/llm/heuristics";
-import { extractLead } from "@/lib/llm/extract";
+import { extractLead, failedOnlyOnRateLimits } from "@/lib/llm/extract";
 import { parseRetryAfter } from "@/lib/llm/client";
-import { getLlmChain, PROVIDERS, type ChainEntry } from "@/lib/llm/providers";
+import { getLlmChain, PROVIDERS, requestExtras, type ChainEntry } from "@/lib/llm/providers";
 import type { LlmExtraction } from "@/lib/llm/parse";
 
 const valid = {
@@ -174,10 +174,16 @@ describe("provider chain", () => {
   it("only includes providers with keys, primary models first", () => {
     const chain = getLlmChain({ GROQ_API_KEY: "g", GEMINI_API_KEY: "m" });
     expect(chain.map((c) => c.name)).toEqual([
-      "groq:llama-3.3-70b-versatile",
-      "gemini:gemini-2.5-flash-lite",
-      "groq:llama-3.1-8b-instant",
+      "groq:openai/gpt-oss-120b",
+      "gemini:gemini-3.5-flash-lite",
+      "groq:openai/gpt-oss-20b",
+      "gemini:gemini-flash-lite-latest",
     ]);
+  });
+  it("asks reasoning models for low reasoning effort only where supported", () => {
+    expect(requestExtras({ provider: PROVIDERS.groq, model: "openai/gpt-oss-120b" })).toEqual({ reasoning_effort: "low" });
+    expect(requestExtras({ provider: PROVIDERS.cerebras, model: "gpt-oss-120b" })).toEqual({ reasoning_effort: "low" });
+    expect(requestExtras({ provider: PROVIDERS.gemini, model: "gemini-3.5-flash-lite" })).toEqual({});
   });
   it("honours LLM_CHAIN and drops entries without a key", () => {
     const chain = getLlmChain({ GROQ_API_KEY: "g", LLM_CHAIN: "cerebras:x, groq:openai/gpt-oss-20b ,bogus:y" });
@@ -229,6 +235,36 @@ describe("extractLead failover", () => {
     expect(out.ok).toBe(true);
     expect(out.model).toBe("groq:c");
     expect(calls).toEqual(["a", "b", "c"]);
+  });
+
+  it("retries once without optional fields when the provider rejects them", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const responses = [
+      () => new Response(JSON.stringify({ error: { message: "'response_format' is not supported with this model" } }), { status: 400 }),
+      () => completion(JSON.stringify(valid)),
+    ];
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return responses.shift()!();
+    }) as typeof fetch;
+    const groq = { provider: PROVIDERS.groq, model: "openai/gpt-oss-120b", apiKey: "k", name: "groq:openai/gpt-oss-120b" };
+    const out = await extractLead("text", "email", { chain: [groq], fetchImpl, sleep: noSleep });
+    expect(out.ok).toBe(true);
+    expect(bodies[0]).toMatchObject({ response_format: { type: "json_object" }, reasoning_effort: "low" });
+    expect(bodies[1].response_format).toBeUndefined();
+    expect(bodies[1].reasoning_effort).toBeUndefined();
+  });
+
+  it("flags outcomes where every provider was only rate-limited", async () => {
+    const { fetchImpl } = scripted([
+      () => new Response("{}", { status: 429, headers: { "retry-after": "60" } }),
+      () => new Response("{}", { status: 429, headers: { "retry-after": "60" } }),
+    ]);
+    const limited = await extractLead("text", "email", { chain: [entry("groq", "a"), entry("gemini", "b")], fetchImpl, sleep: noSleep });
+    expect(failedOnlyOnRateLimits(limited)).toBe(true);
+    const { fetchImpl: f2 } = scripted([() => new Response("{}", { status: 429, headers: { "retry-after": "60" } }), () => new Response("{}", { status: 401 })]);
+    const mixed = await extractLead("text", "email", { chain: [entry("groq", "a"), entry("gemini", "b")], fetchImpl: f2, sleep: noSleep });
+    expect(failedOnlyOnRateLimits(mixed)).toBe(false);
   });
 
   it("waits and retries once on a short Retry-After", async () => {
