@@ -1,6 +1,6 @@
 import { after, NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
-import { baseUrlFrom, clientIp, jsonError, rateLimit, tooManyRequests } from "@/lib/http";
+import { baseUrlFrom, clientIp, jsonError, rateLimit, tooManyRequests, withErrors } from "@/lib/http";
 import { MAX_CSV_BYTES, parseLeadCsv } from "@/lib/batch/csv";
 import { createBatch, getBatch, listBatches, runBatch } from "@/lib/batch/worker";
 
@@ -8,17 +8,17 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-export async function GET() {
+export const GET = withErrors(async () => {
   const db = await getDb();
   return NextResponse.json({ batches: await listBatches(db, 10) });
-}
+});
 
 /**
  * Upload a CSV (multipart field "file", or a raw text/csv body). Headers and
  * rows are validated synchronously; processing starts in the background and
  * the client polls GET /api/batches/:id for per-row progress.
  */
-export async function POST(req: NextRequest) {
+export const POST = withErrors(async (req: NextRequest) => {
   const db = await getDb();
   const limit = await rateLimit(db, `batch:${clientIp(req)}`, 10, 600);
   if (!limit.ok) return tooManyRequests(limit.retryAfter, "CSV uploads");
@@ -59,4 +59,4 @@ export async function POST(req: NextRequest) {
     after(() => runBatch(batchId, { baseUrl }).catch((e) => console.error("batch worker crashed", batchId, e)));
   }
   return NextResponse.json(await getBatch(db, batchId), { status: 202 });
-}
+});

@@ -1,6 +1,6 @@
 import { after, NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
-import { baseUrlFrom, jsonError } from "@/lib/http";
+import { baseUrlFrom, jsonError, withErrors } from "@/lib/http";
 import { getBatch, needsResume, runBatch } from "@/lib/batch/worker";
 
 export const runtime = "nodejs";
@@ -12,7 +12,7 @@ export const maxDuration = 300;
  * worker holds the lease (the previous function hit its time limit or was
  * recycled), this request starts a new worker in the background.
  */
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = withErrors(async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const db = await getDb();
   const data = await getBatch(db, id);
@@ -25,4 +25,4 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     after(() => runBatch(id, { baseUrl }).catch((e) => console.error("batch resume crashed", id, e)));
   }
   return NextResponse.json({ ...data, resumed });
-}
+});

@@ -1,6 +1,6 @@
 import { after, NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
-import { baseUrlFrom, clientIp, jsonError, rateLimit, tooManyRequests } from "@/lib/http";
+import { baseUrlFrom, clientIp, jsonError, rateLimit, tooManyRequests, withErrors } from "@/lib/http";
 import { getLead, getLeadDetail } from "@/lib/leads";
 import { rerunLead } from "@/lib/pipeline";
 import { deliverLeadWebhook } from "@/lib/webhook";
@@ -16,7 +16,7 @@ const STUCK_AFTER_MS = 150_000;
  * lead with fallback fields. Allowed for NEEDS_REVIEW leads and for leads stuck
  * in PROCESSING.
  */
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const POST = withErrors(async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const db = await getDb();
   const limit = await rateLimit(db, `rerun:${clientIp(req)}`, 10, 60);
@@ -33,4 +33,4 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     after(() => deliverLeadWebhook(id, "auto_qualified").catch((e) => console.error("webhook delivery failed", id, e)));
   }
   return NextResponse.json({ result: response, lead: await getLeadDetail(db, id) });
-}
+});

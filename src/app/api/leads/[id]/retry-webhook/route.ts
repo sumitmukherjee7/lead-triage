@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
-import { clientIp, jsonError, rateLimit, tooManyRequests } from "@/lib/http";
+import { clientIp, jsonError, rateLimit, tooManyRequests, withErrors } from "@/lib/http";
 import { getLead, getLeadDetail } from "@/lib/leads";
 import { deliverLeadWebhook } from "@/lib/webhook";
 
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /** Manual "Retry webhook": re-sends a qualified/approved lead and returns the attempt results. */
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const POST = withErrors(async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const db = await getDb();
   const limit = await rateLimit(db, `webhook-retry:${clientIp(req)}`, 20, 60);
@@ -22,4 +22,4 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
   const result = await deliverLeadWebhook(id, "manual_retry", 2);
   return NextResponse.json({ result, lead: await getLeadDetail(db, id) });
-}
+});

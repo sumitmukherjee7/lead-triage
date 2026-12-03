@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
-import { clientIp, jsonError, rateLimit, readBodyText, tooManyRequests } from "@/lib/http";
+import { clientIp, jsonError, rateLimit, readBodyText, tooManyRequests, withErrors } from "@/lib/http";
 import { describeChain } from "@/lib/llm/providers";
 import { getWebhookUrl, maskUrl, setWebhookUrl, targetKind, validateWebhookUrl } from "@/lib/webhook";
 
@@ -20,12 +20,12 @@ async function view() {
   };
 }
 
-export async function GET() {
+export const GET = withErrors(async () => {
   return NextResponse.json(await view());
-}
+});
 
 /** Set or clear the outbound webhook URL. The URL is validated with the same SSRF policy as enrichment. */
-export async function PUT(req: NextRequest) {
+export const PUT = withErrors(async (req: NextRequest) => {
   const db = await getDb();
   const limit = await rateLimit(db, `settings:${clientIp(req)}`, 20, 60);
   if (!limit.ok) return tooManyRequests(limit.retryAfter);
@@ -45,4 +45,4 @@ export async function PUT(req: NextRequest) {
   if (!v.ok) return jsonError(400, "INVALID_WEBHOOK_URL", v.message, { field: "webhook_url" });
   await setWebhookUrl(db, v.url);
   return NextResponse.json(await view());
-}
+});

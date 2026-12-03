@@ -1,9 +1,28 @@
 import "server-only";
 import { NextResponse } from "next/server";
-import type { Db } from "@/lib/db";
+import { DatabaseUnavailableError, type Db } from "@/lib/db";
 
 export function jsonError(status: number, code: string, message: string, extra: Record<string, unknown> = {}, headers?: HeadersInit) {
   return NextResponse.json({ error: { code, message, ...extra } }, { status, headers });
+}
+
+/**
+ * Wraps a route handler so a failure is always a JSON error, never an empty
+ * 500: an unreachable database is a retryable 503, anything else a 500 that
+ * does not leak internals (the details go to the function log).
+ */
+export function withErrors<A extends unknown[]>(handler: (...args: A) => Promise<Response>) {
+  return async (...args: A): Promise<Response> => {
+    try {
+      return await handler(...args);
+    } catch (err) {
+      if (err instanceof DatabaseUnavailableError) {
+        return jsonError(503, "DATABASE_UNAVAILABLE", `Database unavailable: ${err.message}`, {}, { "Retry-After": "5" });
+      }
+      console.error("route handler failed", err);
+      return jsonError(500, "INTERNAL_ERROR", "Unexpected server error. Details were logged.");
+    }
+  };
 }
 
 /** Client IP as seen by Vercel's proxy (which overwrites these headers, so they are not spoofable there). */

@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
 import { countByStatus, listLeads } from "@/lib/leads";
+import { withErrors } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export const GET = withErrors(async (req: NextRequest) => {
   const sp = req.nextUrl.searchParams;
   const db = await getDb();
   const [leads, counts] = await Promise.all([
@@ -18,4 +19,4 @@ export async function GET(req: NextRequest) {
     countByStatus(db),
   ]);
   return NextResponse.json({ leads, counts });
-}
+});

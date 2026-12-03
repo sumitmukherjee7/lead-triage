@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
-import { clientIp, jsonError, rateLimit, tooManyRequests } from "@/lib/http";
+import { clientIp, jsonError, rateLimit, tooManyRequests, withErrors } from "@/lib/http";
 import { getLeadDetail } from "@/lib/leads";
 import { decideLead, ReviewError } from "@/lib/review";
 
@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** NEEDS_REVIEW → REJECTED (no webhook). */
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const POST = withErrors(async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const db = await getDb();
   const limit = await rateLimit(db, `review:${clientIp(req)}`, 60, 60);
@@ -27,4 +27,4 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     throw err;
   }
   return NextResponse.json(await getLeadDetail(db, id));
-}
+});

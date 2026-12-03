@@ -1,6 +1,21 @@
 import { neonConfig } from "@neondatabase/serverless";
 import { describe, expect, it } from "vitest";
-import { createNeonDb, createPgliteDb, setDbForTests, getDb } from "@/lib/db";
+import { createNeonDb, createPgliteDb, databaseUrlFromEnv, setDbForTests, getDb } from "@/lib/db";
+
+describe("databaseUrlFromEnv", () => {
+  const pg = "postgresql://u:p@ep-x.us-east-1.aws.neon.tech/neondb?sslmode=require";
+  it("prefers DATABASE_URL, then POSTGRES_URL", () => {
+    expect(databaseUrlFromEnv({ DATABASE_URL: "postgres://a", POSTGRES_URL: "postgres://b" })).toBe("postgres://a");
+    expect(databaseUrlFromEnv({ POSTGRES_URL: "postgres://b" })).toBe("postgres://b");
+  });
+  it("accepts a prefixed variant from a storage integration, but not unpooled or non-Postgres values", () => {
+    expect(databaseUrlFromEnv({ NEON_DATABASE_URL: pg })).toBe(pg);
+    expect(databaseUrlFromEnv({ STORAGE_POSTGRES_URL: pg })).toBe(pg);
+    expect(databaseUrlFromEnv({ NEON_DATABASE_URL_UNPOOLED: pg })).toBeUndefined();
+    expect(databaseUrlFromEnv({ REDIS_DATABASE_URL: "redis://cache:6379" })).toBeUndefined();
+    expect(databaseUrlFromEnv({})).toBeUndefined();
+  });
+});
 
 describe("database layer (PGlite)", () => {
   it("migrates idempotently and enforces the dedupe unique key", async () => {

@@ -23,13 +23,34 @@ export interface Db {
 
 const MIGRATION_LOCK_ID = 724_001;
 
+/** The database is not configured or cannot be reached; API routes answer 503. */
+export class DatabaseUnavailableError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DatabaseUnavailableError";
+  }
+}
+
+/**
+ * DATABASE_URL or POSTGRES_URL, else a prefixed variant (a Vercel storage
+ * integration connected with a custom prefix creates e.g. NEON_DATABASE_URL).
+ */
+export function databaseUrlFromEnv(env: Record<string, string | undefined> = process.env): string | undefined {
+  if (env.DATABASE_URL) return env.DATABASE_URL;
+  if (env.POSTGRES_URL) return env.POSTGRES_URL;
+  const key = Object.keys(env)
+    .filter((k) => /_(DATABASE_URL|POSTGRES_URL)$/.test(k) && /^postgres(ql)?:\/\//.test(env[k] ?? ""))
+    .sort()[0];
+  return key ? env[key] : undefined;
+}
+
 let dbPromise: Promise<Db> | null = null;
 
 export function getDb(): Promise<Db> {
   if (!dbPromise) {
     dbPromise = init().catch((err) => {
       dbPromise = null; // allow a later request to retry (e.g. Neon waking up)
-      throw err;
+      throw err instanceof DatabaseUnavailableError ? err : new DatabaseUnavailableError((err as Error).message, { cause: err });
     });
   }
   return dbPromise;
@@ -41,13 +62,13 @@ export function setDbForTests(db: Db | null) {
 }
 
 async function init(): Promise<Db> {
-  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  const url = databaseUrlFromEnv();
   let db: Db;
   if (url) {
     db = createNeonDb(url);
   } else if (process.env.VERCEL) {
-    throw new Error(
-      "DATABASE_URL is not configured. Add a Postgres database (e.g. Neon) to the deployment.",
+    throw new DatabaseUnavailableError(
+      "DATABASE_URL is not configured. Connect a Postgres database (e.g. Neon) to this Vercel project, then redeploy.",
     );
   } else {
     db = await createPgliteDb(process.env.PGLITE_DIR || "./.data/pglite");
