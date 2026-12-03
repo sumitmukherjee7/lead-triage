@@ -84,7 +84,7 @@ export function maskUrl(url: string | null): string | null {
 
 // ---------- payloads ----------
 
-export function buildLeadPayload(lead: LeadRow, trigger: WebhookTrigger) {
+export function buildLeadPayload(lead: LeadRow, trigger: Exclude<WebhookTrigger, "manual_retry">) {
   return {
     event: trigger === "approved" ? "lead.approved" : trigger === "test" ? "lead.test" : "lead.qualified",
     trigger,
@@ -222,7 +222,10 @@ export async function deliverLeadWebhook(leadId: string, trigger: Exclude<Webhoo
     return { delivered: false, configured: false, target: null, attempts: [], error: "no webhook URL configured" };
   }
 
-  const payload = buildLeadPayload(lead, trigger);
+  // A manual resend repeats the lead's original event (same event, message and
+  // Idempotency-Key, so receivers can drop the copy); the log still says manual_retry.
+  const event = trigger === "manual_retry" ? (lead.status === "APPROVED" ? "approved" : "auto_qualified") : trigger;
+  const payload = buildLeadPayload(lead, event);
   const body = formatForTarget(url, payload);
   const target = maskUrl(url);
   const attempts: DeliveryAttemptResult[] = [];

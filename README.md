@@ -108,7 +108,7 @@ Other endpoints: `GET /api/leads?status=&q=`, `GET /api/leads/:id` (full trace),
 
 **CSV upload:** header row with `source,raw_text` and optional `external_id` (any order, case-insensitive), up to 200 rows / 1 MB. Bad rows are marked invalid with their line number; the rest still run. See [public/sample-leads.csv](public/sample-leads.csv).
 
-**Outbound webhook:** auto-qualified leads are POSTed immediately (`"event": "lead.qualified"`), approved leads on approval (`"event": "lead.approved"`): `{"event", "trigger", "delivery_id", "sent_at", "lead": {...}}` with an `Idempotency-Key: <lead_id>:<trigger>` header. Discord and Slack URLs receive a formatted message (mentions disabled). Up to 3 attempts with back-off; every attempt is logged on the lead, with a manual **Retry webhook** button.
+**Outbound webhook:** auto-qualified leads are POSTed immediately (`"event": "lead.qualified"`), approved leads on approval (`"event": "lead.approved"`): `{"event", "trigger", "delivery_id", "sent_at", "lead": {...}}` with an `Idempotency-Key: <lead_id>:<trigger>` header. Discord and Slack URLs receive a formatted message (mentions disabled). Up to 3 attempts with back-off; every attempt is logged on the lead. **Retry webhook** resends the same event with the same key.
 
 ## Run locally
 
