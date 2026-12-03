@@ -24,7 +24,7 @@ Response (`201 Created`). The same text sent again, by anyone and through any ch
 
 ```json
 {
-  "lead_id": "lead_mx5zpv98479fda05",
+  "lead_id": "lead_mx77wuvaa79babdf",
   "status": "AUTO_QUALIFIED",
   "extracted": {
     "contact_name": "Aarav",
@@ -35,7 +35,7 @@ Response (`201 Created`). The same text sent again, by anyone and through any ch
     "urgency": "MEDIUM",
     "budget": "$12k",
     "summary": "Aarav from Northstar Robotics wants a custom workflow integration by next month with a $12k budget.",
-    "confidence_score": 1,
+    "confidence_score": 0.95,
     "missing_fields": []
   },
   "enrichment": {
@@ -46,9 +46,9 @@ Response (`201 Created`). The same text sent again, by anyone and through any ch
     "website_title": "Northstar",
     "enrichment_errors": []
   },
-  "routing_reason": "Auto-qualified: SALES intent with confidence 1.00; business email domain northstar.ai has valid MX records and the company website northstar.ai is live (HTTP 200).",
+  "routing_reason": "Auto-qualified: SALES intent with confidence 0.95; business email domain northstar.ai has valid MX records and the company website northstar.ai is live (HTTP 200).",
   "duplicate": false,
-  "trace_url": "https://lead-triage-eight.vercel.app/?lead=lead_mx5zpv98479fda05"
+  "trace_url": "https://lead-triage-eight.vercel.app/?lead=lead_mx77wuvaa79babdf"
 }
 ```
 
