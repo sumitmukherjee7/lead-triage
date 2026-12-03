@@ -2,19 +2,25 @@
 
 Turns messy inbound leads (emails, form fills, DMs, call transcripts) into structured, verified records and routes each one to **Auto-qualified**, **Needs review** or **Rejected**, with the reason and a full execution trace.
 
-- **Live app:** https://YOUR-APP.vercel.app (no login)
-- **Ingest API:** `POST https://YOUR-APP.vercel.app/api/ingest`
+- **Live app:** https://lead-triage-eight.vercel.app (no login)
+- **Ingest API:** `POST https://lead-triage-eight.vercel.app/api/ingest`
 - Design notes and trade-offs: [DECISIONS.md](DECISIONS.md)
 
 ## Try it
 
 ```bash
-curl -X POST https://YOUR-APP.vercel.app/api/ingest \
+curl -X POST https://lead-triage-eight.vercel.app/api/ingest \
   -H "Content-Type: application/json" \
   -d '{"source": "email", "raw_text": "Hi, I am Aarav from Northstar Robotics (northstar.ai). Need a custom workflow integration by next month, budget $12k. Reach me at aarav@northstar.ai"}'
 ```
 
-Response (`201 Created`; sending the same text again returns the same lead with `200` and `"duplicate": true`):
+On Windows PowerShell:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri https://lead-triage-eight.vercel.app/api/ingest -ContentType "application/json" -Body '{"source": "email", "raw_text": "Hi, I am Aarav from Northstar Robotics (northstar.ai). Need a custom workflow integration by next month, budget $12k. Reach me at aarav@northstar.ai"}'
+```
+
+Response (`201 Created`). The same text sent again, by anyone and through any channel (API, form or CSV), returns the original lead with `200` and `"duplicate": true`; change any word to create a new lead:
 
 ```json
 {
@@ -42,14 +48,14 @@ Response (`201 Created`; sending the same text again returns the same lead with 
   },
   "routing_reason": "Auto-qualified: SALES intent with confidence 1.00; business email domain northstar.ai has valid MX records and the company website northstar.ai is live (HTTP 200).",
   "duplicate": false,
-  "trace_url": "https://YOUR-APP.vercel.app/?lead=lead_mx5zpv98479fda05"
+  "trace_url": "https://lead-triage-eight.vercel.app/?lead=lead_mx5zpv98479fda05"
 }
 ```
 
 A validation error:
 
 ```bash
-curl -i -X POST https://YOUR-APP.vercel.app/api/ingest -H "Content-Type: application/json" -d '{"source": "dm", "raw_text": "   "}'
+curl -i -X POST https://lead-triage-eight.vercel.app/api/ingest -H "Content-Type: application/json" -d '{"source": "dm", "raw_text": "   "}'
 # HTTP/1.1 400 Bad Request
 # {"error":{"code":"EMPTY_RAW_TEXT","message":"raw_text must not be empty or whitespace.","field":"raw_text"}}
 ```
